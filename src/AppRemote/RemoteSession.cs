@@ -8,6 +8,8 @@ internal sealed record CapturedFrame(byte[] Jpeg, int Width, int Height, long Se
 internal sealed class RemoteSession : IDisposable
 {
     private readonly object _gate = new();
+    private readonly TaskbarVisibility _taskbarVisibility = new();
+    private bool _hideTaskbar;
     private WindowCapture? _capture;
     private WindowEntry? _window;
     private CapturedFrame? _frame;
@@ -17,6 +19,7 @@ internal sealed class RemoteSession : IDisposable
 
     public event Action? Changed;
     public event Action<string>? CaptureFaulted;
+    public event Action<string?>? TaskbarVisibilityChanged;
     public event Action<byte[], int, int>? RawFrameReady;
 
     public WindowEntry? Selected
@@ -36,11 +39,20 @@ internal sealed class RemoteSession : IDisposable
         WindowCapture? previous;
         lock (_gate)
         {
-            if (_clientConnected) next = CreateCapture(entry);
+            try
+            {
+                if (_clientConnected) next = CreateCapture(entry);
+            }
+            catch
+            {
+                ApplyTaskbarPreference();
+                throw;
+            }
             previous = _capture;
             _capture = next;
             _window = entry;
             _frame = null;
+            ApplyTaskbarPreference();
         }
         previous?.Dispose();
         Changed?.Invoke();
@@ -57,6 +69,7 @@ internal sealed class RemoteSession : IDisposable
             _capture = null;
             _window = null;
             _frame = null;
+            ApplyTaskbarPreference();
         }
         capture?.Dispose();
         Changed?.Invoke();
@@ -84,18 +97,54 @@ internal sealed class RemoteSession : IDisposable
                 catch (Exception ex)
                 {
                     fault = ex.Message;
-                    _window = null;
-                    selectionLost = true;
+                    // Keep a valid selection when capture initialization fails.
+                    if (!NativeWindows.IsSameWindow(entry))
+                    {
+                        _window = null;
+                        selectionLost = true;
+                    }
                 }
             }
+            ApplyTaskbarPreference();
         }
         previous?.Dispose();
         if (fault is not null) CaptureFaulted?.Invoke(fault);
         if (selectionLost) Changed?.Invoke();
     }
 
+    public void SetTaskbarHidden(bool hidden, bool reapply = false)
+    {
+        lock (_gate)
+        {
+            _hideTaskbar = hidden;
+            ApplyTaskbarPreference(reapply);
+        }
+    }
+
+    private void ApplyTaskbarPreference(bool reapply = false)
+    {
+        WindowEntry? target = null;
+        if (_hideTaskbar) target = _window;
+        ApplyTaskbarTarget(target, reapply);
+    }
+
+    private void ApplyTaskbarTarget(WindowEntry? target, bool reapply = false)
+    {
+        try
+        {
+            _taskbarVisibility.Apply(target, reapply);
+            TaskbarVisibilityChanged?.Invoke(null);
+        }
+        catch (Exception ex) { TaskbarVisibilityChanged?.Invoke(ex.Message); }
+    }
+
     private WindowCapture CreateCapture(WindowEntry entry)
     {
+        // Windows Graphics Capture may reject a window removed from the taskbar.
+        // Restore it before creating the capture item, then reapply the preference.
+        var wasHidden = _taskbarVisibility.IsHidden(entry);
+        ApplyTaskbarTarget(null);
+        if (wasHidden) Thread.Sleep(100);
         var capture = new WindowCapture(entry.Handle);
         capture.FrameReady += (bytes, width, height) => OnFrame(capture, bytes, width, height);
         capture.RawFrameReady += (bytes, width, height) => OnRawFrame(capture, bytes, width, height);
@@ -141,6 +190,7 @@ internal sealed class RemoteSession : IDisposable
             _capture = null;
             _window = null;
             _frame = null;
+            ApplyTaskbarPreference();
         }
         source.Dispose();
         Changed?.Invoke();
@@ -155,6 +205,7 @@ internal sealed class RemoteSession : IDisposable
             _capture = null;
             _window = null;
             _frame = null;
+            ApplyTaskbarPreference();
         }
         capture?.Dispose();
     }

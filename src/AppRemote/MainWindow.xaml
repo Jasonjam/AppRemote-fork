@@ -14,6 +14,25 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
         </Style>
+        <Style x:Key="DisplayActionButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="#788596" />
+                    <Setter Property="Cursor" Value="Arrow" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <Style TargetType="TextBox">
             <Setter Property="MinHeight" Value="30" />
             <Setter Property="Padding" Value="7,3" />
@@ -93,7 +112,13 @@
                         <ListBox x:Name="WindowList" Grid.Row="1" Background="#1A2330" Foreground="White" BorderBrush="#34465C"
                                  BorderThickness="1" FontSize="14" Padding="6" MouseDoubleClick="WindowList_DoubleClick" />
                         <StackPanel Grid.Row="2" Margin="0,12,0,0">
-                            <Button Content="Control this window" Background="#1768B3" HorizontalAlignment="Left" Click="Select_Click" />
+                            <WrapPanel>
+                                <Button Content="Control this window" Background="#1768B3" Click="Select_Click" Margin="0,0,8,4" />
+                                <Button x:Name="MoveVirtualButton" Content="Move to virtual display" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="MoveVirtual_Click" Margin="0,0,8,4" />
+                                <Button x:Name="RestorePositionButton" Content="Restore original position" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="RestorePosition_Click" Margin="0,0,0,4" />
+                            </WrapPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                 <TextBlock Text="Video" Foreground="#F2F5F8" VerticalAlignment="Center" Margin="0,0,10,0" />
                                 <ComboBox x:Name="VideoModePicker" Width="120" SelectionChanged="VideoMode_SelectionChanged">
@@ -120,6 +145,12 @@
                                                Foreground="#A9B8C7" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                             </CheckBox>
+                            <CheckBox x:Name="HideTaskbarCheck" Margin="0,10,0,0"
+                                      Checked="HideTaskbar_Changed" Unchecked="HideTaskbar_Changed"
+                                      Foreground="#F2F5F8" Content="Hide selected window from taskbar" />
+                            <TextBlock x:Name="TaskbarErrorText" Foreground="#F0A0A0" FontSize="11"
+                                       TextWrapping="Wrap" Visibility="Collapsed" Margin="0,4,0,0" />
+
                         </StackPanel>
                     </Grid>
                 </TabItem>

@@ -16,7 +16,7 @@ using Microsoft.Extensions.Logging;
 
 namespace AppRemote;
 
-internal sealed record ConnectionOption(string Label, string Address, string Url);
+internal sealed record ConnectionOption(string Label, string Address, string Url, string? InterfaceId = null);
 
 internal sealed class RemoteServer : IAsyncDisposable
 {
@@ -554,10 +554,12 @@ internal sealed class RemoteServer : IAsyncDisposable
     {
         var options = new List<ConnectionOption>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var physicalInterfaces = GetPhysicalNetworkInterfaceIds();
         var interfaces = NetworkInterface.GetAllNetworkInterfaces()
             .Where(nic => nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .OrderByDescending(nic => nic.GetIPProperties().GatewayAddresses.Count > 0)
-            .ThenByDescending(nic => nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet);
+            .OrderBy(nic => NetworkPriority(nic, physicalInterfaces))
+            .ThenByDescending(nic => nic.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any)))
+            .ThenBy(nic => nic.Name, StringComparer.CurrentCultureIgnoreCase);
         foreach (var nic in interfaces)
         {
             foreach (var address in nic.GetIPProperties().UnicastAddresses)
@@ -567,13 +569,53 @@ internal sealed class RemoteServer : IAsyncDisposable
                 if (ip.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ip) ||
                     value.StartsWith("169.254.", StringComparison.Ordinal) || !seen.Add(value)) continue;
                 options.Add(new ConnectionOption($"{value} - {nic.Name}", value,
-                    $"http://{value}:{_port}/?key={_key}"));
+                    $"http://{value}:{_port}/?key={_key}", nic.Id));
             }
         }
         if (options.Count == 0)
             options.Add(new ConnectionOption("This PC - 127.0.0.1", "127.0.0.1",
                 $"http://127.0.0.1:{_port}/?key={_key}"));
         return options;
+    }
+
+    private static int NetworkPriority(NetworkInterface nic, HashSet<string> physicalInterfaces)
+    {
+        if (physicalInterfaces.Contains(nic.Id))
+        {
+            if (nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet
+                || nic.NetworkInterfaceType == NetworkInterfaceType.GigabitEthernet
+                || nic.NetworkInterfaceType == NetworkInterfaceType.FastEthernetFx
+                || nic.NetworkInterfaceType == NetworkInterfaceType.FastEthernetT)
+                return 0;
+            if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) return 1;
+            return 2;
+        }
+        return 3;
+    }
+
+    private static HashSet<string> GetPhysicalNetworkInterfaceIds()
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var adapters = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}");
+            if (adapters is null) return result;
+            foreach (var name in adapters.GetSubKeyNames())
+            {
+                if (!int.TryParse(name, out _)) continue;
+                try
+                {
+                    using var adapter = adapters.OpenSubKey(name);
+                    if (adapter?.GetValue("NetCfgInstanceId") is not string id) continue;
+                    if (adapter.GetValue("Characteristics") is not int flags) continue;
+                    if ((flags & 0x00000004) != 0) result.Add(id); // NCF_PHYSICAL.
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+        return result;
     }
 
     private static string LoadOrCreateKey()

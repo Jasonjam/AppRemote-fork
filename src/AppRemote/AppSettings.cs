@@ -13,6 +13,7 @@ internal enum SourceKind { Windows, Android }
 internal sealed class AppSettings
 {
     public bool RestoreLastWindow { get; set; }
+    public bool MinimizeToTrayOnClose { get; set; } = true;
     public SourceKind LastSource { get; set; }
     public string? LastAndroidSerial { get; set; }
     public string? AdbPath { get; set; }
@@ -20,11 +21,15 @@ internal sealed class AppSettings
     [JsonConverter(typeof(JsonStringEnumConverter<VideoPreference>))]
     public VideoPreference AndroidVideoMode { get; set; } = VideoPreference.Auto;
     public int Port { get; set; } = 8765;
+    public string? PreferredNetworkInterfaceId { get; set; }
+    public string? PreferredConnectionAddress { get; set; }
     [JsonConverter(typeof(JsonStringEnumConverter<VideoPreference>))]
     public VideoPreference VideoMode { get; set; } = VideoPreference.Auto;
     [JsonConverter(typeof(JsonStringEnumConverter<TouchInputMode>))]
     public TouchInputMode TouchMode { get; set; } = TouchInputMode.Direct;
     public bool BackgroundInput { get; set; }
+    public bool HideSelectedWindowFromTaskbar { get; set; }
+    public Dictionary<string, SavedWindowPlacement> OriginalWindowPlacements { get; set; } = new();
     public string? LastExecutablePath { get; set; }
     public string? LastWindowTitle { get; set; }
 
@@ -39,6 +44,7 @@ internal sealed class AppSettings
             var settings = File.Exists(SettingsPath)
                 ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath)) ?? new AppSettings()
                 : new AppSettings();
+            settings.OriginalWindowPlacements ??= new();
             if (!Enum.IsDefined(settings.VideoMode)) settings.VideoMode = VideoPreference.Auto;
             if (!Enum.IsDefined(settings.AndroidVideoMode) || settings.AndroidVideoMode == VideoPreference.Jpeg)
                 settings.AndroidVideoMode = VideoPreference.Auto;

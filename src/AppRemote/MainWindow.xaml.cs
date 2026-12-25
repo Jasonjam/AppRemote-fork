@@ -18,20 +18,26 @@ namespace AppRemote;
 public partial class MainWindow : Window
 {
     private readonly RemoteSession _session = new();
+    private string? _captureError;
     private readonly AppSettings _settings = AppSettings.Load();
     private string? _selectedAndroidSerial;
     private bool _startingAndroid;
+    private bool _virtualDriverBusy;
+    private string? _virtualDriverPackage;
     private RemoteServer _server;
     private bool _initializingSettings = true;
+    private bool _refreshingConnectionOptions;
     private bool _clientConnected;
     private VideoPreference? _activeVideo;
     private string? _videoError;
     private string? _displayUrl;
     private bool _closing;
     private bool _exitRequested;
-    private bool _trayTipShown;
     private readonly Forms.NotifyIcon _trayIcon;
     private readonly Forms.ToolStripMenuItem _trayStopItem;
+    private readonly Forms.ToolStripMenuItem _trayHideTaskbarItem;
+    private readonly Forms.ToolStripMenuItem _trayMoveVirtualItem;
+    private readonly Forms.ToolStripMenuItem _trayRestorePositionItem;
     private readonly Forms.ToolStripMenuItem _trayConsoleItem;
     private readonly System.Drawing.Icon? _trayImage;
 
@@ -40,6 +46,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         System.Windows.Application.Current.SessionEnding += (_, _) => _exitRequested = true;
         RestoreLastWindowCheck.IsChecked = _settings.RestoreLastWindow;
+        MinimizeToTrayOnCloseCheck.IsChecked = _settings.MinimizeToTrayOnClose;
         VideoModePicker.SelectedIndex = (int)_settings.VideoMode;
         AndroidVideoModePicker.SelectedIndex = (int)_settings.AndroidVideoMode;
         AndroidBitrateText.Text = $"Target bitrate: {AndroidSource.VideoBitRate / 1_000_000d:0.#} Mbps";
@@ -47,6 +54,7 @@ public partial class MainWindow : Window
         AdbPathTextBox.Text = AdbClient.Find(_settings.AdbPath) ?? "";
         TouchModePicker.SelectedIndex = (int)_settings.TouchMode;
         BackgroundInputCheck.IsChecked = _settings.BackgroundInput;
+        HideTaskbarCheck.IsChecked = _settings.HideSelectedWindowFromTaskbar;
         PortTextBox.Text = _settings.Port.ToString();
         if (typeof(MainWindow).Assembly.GetName().Version is { } version)
         {
@@ -62,13 +70,32 @@ public partial class MainWindow : Window
         _trayImage = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         _trayStopItem = new Forms.ToolStripMenuItem("Stop sharing", null, (_, _) => Dispatcher.BeginInvoke(StopSharing));
         _trayStopItem.Enabled = false;
+        _trayHideTaskbarItem = new Forms.ToolStripMenuItem("Hide selected window from taskbar", null,
+            (_, _) => Dispatcher.BeginInvoke(ToggleTaskbarFromTray))
+        {
+            Checked = _settings.HideSelectedWindowFromTaskbar
+        };
+        _trayMoveVirtualItem = new Forms.ToolStripMenuItem("Move to virtual display", null,
+            (_, _) => Dispatcher.BeginInvoke(MoveSelectedToVirtual)) { Enabled = false };
+        _trayRestorePositionItem = new Forms.ToolStripMenuItem("Restore original position", null,
+            (_, _) => Dispatcher.BeginInvoke(RestoreSelectedPosition)) { Enabled = false };
         _trayConsoleItem = new Forms.ToolStripMenuItem("Keep streaming after RDP", null,
             (_, _) => Dispatcher.BeginInvoke(SwitchToConsole));
         var trayMenu = new Forms.ContextMenuStrip();
         trayMenu.Items.Add("Open App Remote", null, (_, _) => Dispatcher.BeginInvoke(RestoreFromTray));
         trayMenu.Items.Add(_trayStopItem);
+        trayMenu.Items.Add(new Forms.ToolStripSeparator());
+        trayMenu.Items.Add(_trayHideTaskbarItem);
+        trayMenu.Items.Add(_trayMoveVirtualItem);
+        trayMenu.Items.Add(_trayRestorePositionItem);
+        trayMenu.Items.Add(new Forms.ToolStripSeparator());
         trayMenu.Items.Add(_trayConsoleItem);
-        trayMenu.Opening += (_, _) => _trayConsoleItem.Enabled = IsRemoteDesktopSession();
+        trayMenu.Opening += (_, _) =>
+        {
+            _trayConsoleItem.Enabled = IsRemoteDesktopSession();
+            _trayHideTaskbarItem.Checked = _settings.HideSelectedWindowFromTaskbar;
+            UpdateDisplayButtons();
+        };
         trayMenu.Items.Add(new Forms.ToolStripSeparator());
         trayMenu.Items.Add("Exit", null, (_, _) => Dispatcher.BeginInvoke(ExitFromTray));
         _trayIcon = new Forms.NotifyIcon
@@ -87,8 +114,22 @@ public partial class MainWindow : Window
             StopButton.IsEnabled = _session.Selected is not null || _selectedAndroidSerial is not null;
             _trayStopItem.Enabled = StopButton.IsEnabled;
             UpdateStatus();
+            UpdateTaskbarVisibility();
+            UpdateDisplayButtons();
         });
-        _session.CaptureFaulted += message => Dispatcher.BeginInvoke(() => StatusText.Text = "Capture error: " + message);
+        _session.CaptureFaulted += message => Dispatcher.BeginInvoke(() =>
+        {
+            _captureError = message;
+            UpdateStatus();
+        });
+        _session.TaskbarVisibilityChanged += error => Dispatcher.BeginInvoke(() =>
+        {
+            TaskbarErrorText.Visibility = Visibility.Collapsed;
+            if (error is null) return;
+            TaskbarErrorText.Text = "Could not change taskbar visibility: " + error;
+            TaskbarErrorText.Visibility = Visibility.Visible;
+        });
+        UpdateTaskbarVisibility();
     }
 
     private void AttachServer(RemoteServer server)
@@ -98,7 +139,7 @@ public partial class MainWindow : Window
             if (!ReferenceEquals(_server, server)) return;
             _clientConnected = connected;
             ClientStatusText.Text = connected ? "Browser connected" : "No browser connected";
-            if (!connected) { _activeVideo = null; _videoError = null; }
+            if (!connected) { _activeVideo = null; _videoError = null; _captureError = null; }
             UpdateStatus();
         });
         server.VideoModeChanged += codec => Dispatcher.BeginInvoke(() =>
@@ -129,6 +170,7 @@ public partial class MainWindow : Window
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         RefreshWindows();
+        RefreshVirtualDriverStatus();
         await RefreshDevicesAsync();
         try
         {
@@ -166,18 +208,38 @@ public partial class MainWindow : Window
 
     private void ConnectionMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_server is not null) UpdateConnectionUrl();
+        if (_server is null || _refreshingConnectionOptions) return;
+        UpdateConnectionUrl();
+        if ((ConnectionMode.SelectedItem as ComboBoxItem)?.Tag is not ConnectionOption option) return;
+        if (option.InterfaceId is null) return;
+        _settings.PreferredNetworkInterfaceId = option.InterfaceId;
+        _settings.PreferredConnectionAddress = option.Address;
+        SaveSettings();
     }
 
     private void RefreshConnectionOptions(string? preferredAddress = null)
     {
-        ConnectionMode.Items.Clear();
-        foreach (var option in _server.ConnectionOptions)
-            ConnectionMode.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option, ToolTip = option.Label });
-        var preferred = ConnectionMode.Items.Cast<ComboBoxItem>().FirstOrDefault(item =>
-            ((ConnectionOption)item.Tag).Address == preferredAddress);
-        ConnectionMode.SelectedItem = preferred ?? ConnectionMode.Items.Cast<ComboBoxItem>().FirstOrDefault();
-        ConnectionMode.Visibility = _server.ConnectionOptions.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        _refreshingConnectionOptions = true;
+        try
+        {
+            ConnectionMode.Items.Clear();
+            foreach (var option in _server.ConnectionOptions)
+                ConnectionMode.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option, ToolTip = option.Label });
+
+            var items = ConnectionMode.Items.Cast<ComboBoxItem>().ToArray();
+            var preferred = items.FirstOrDefault(item => ((ConnectionOption)item.Tag).Address == preferredAddress);
+            if (preferred is null && _settings.PreferredNetworkInterfaceId is { } id)
+            {
+                var matches = items.Where(item => string.Equals(((ConnectionOption)item.Tag).InterfaceId,
+                    id, StringComparison.OrdinalIgnoreCase)).ToArray();
+                preferred = matches.FirstOrDefault(item =>
+                    ((ConnectionOption)item.Tag).Address == _settings.PreferredConnectionAddress)
+                    ?? matches.FirstOrDefault();
+            }
+            ConnectionMode.SelectedItem = preferred ?? items.FirstOrDefault();
+            ConnectionMode.Visibility = _server.ConnectionOptions.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _refreshingConnectionOptions = false; }
         UpdateConnectionUrl();
     }
 
@@ -232,6 +294,7 @@ public partial class MainWindow : Window
     {
         var android = _server.SetAndroidSelection(null);
         _selectedAndroidSerial = null;
+        _captureError = null;
         _session.Stop();
         if (android is not null) await android.DisposeAsync();
         _settings.Forget();
@@ -241,6 +304,13 @@ public partial class MainWindow : Window
         _trayStopItem.Enabled = false;
         UpdateStatus();
     }
+    private void MinimizeToTrayOnClose_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.MinimizeToTrayOnClose = MinimizeToTrayOnCloseCheck.IsChecked == true;
+        SaveSettings();
+    }
+
     private void RestoreLastWindow_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializingSettings) return;
@@ -285,6 +355,233 @@ public partial class MainWindow : Window
         _server.SetBackgroundInput(_settings.BackgroundInput);
         SaveSettings();
     }
+    private void HideTaskbar_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.HideSelectedWindowFromTaskbar = HideTaskbarCheck.IsChecked == true;
+        _trayHideTaskbarItem.Checked = _settings.HideSelectedWindowFromTaskbar;
+        SaveSettings();
+        UpdateTaskbarVisibility();
+    }
+
+    private void ToggleTaskbarFromTray()
+    {
+        if (_closing) return;
+        HideTaskbarCheck.IsChecked = HideTaskbarCheck.IsChecked != true;
+    }
+
+    private void UpdateTaskbarVisibility(bool reapply = false)
+    {
+        _session.SetTaskbarHidden(!_closing && _settings.HideSelectedWindowFromTaskbar
+            && _selectedAndroidSerial is null, reapply);
+    }
+
+    private void UpdateDisplayButtons()
+    {
+        var enabled = !_closing && _selectedAndroidSerial is null && _session.Selected is not null;
+        MoveVirtualButton.IsEnabled = enabled;
+        RestorePositionButton.IsEnabled = enabled;
+        _trayMoveVirtualItem.Enabled = enabled;
+        _trayRestorePositionItem.Enabled = enabled;
+    }
+
+    private void MoveVirtual_Click(object sender, RoutedEventArgs e) => MoveSelectedToVirtual();
+
+    private void MoveSelectedToVirtual()
+    {
+        if (_closing || _selectedAndroidSerial is not null || _session.Selected is not { } entry) return;
+        try
+        {
+            WindowDisplayMover.MoveToVirtual(entry, _settings.OriginalWindowPlacements);
+            StatusText.Text = "Window moved to virtual display.";
+        }
+        catch (Exception ex)
+        {
+            ReportDisplayActionError("Could not move window: " + ex.Message);
+        }
+        finally { SaveSettings(); UpdateTaskbarVisibility(reapply: true); }
+    }
+
+    private void RestorePosition_Click(object sender, RoutedEventArgs e) => RestoreSelectedPosition();
+
+    private void RestoreSelectedPosition()
+    {
+        if (_closing || _selectedAndroidSerial is not null || _session.Selected is not { } entry) return;
+        try
+        {
+            if (!WindowDisplayMover.HasOriginalPosition(entry, _settings.OriginalWindowPlacements))
+            {
+                const string message = "No saved original position is available. Move the window to the primary physical display instead?";
+                var result = MessageBoxResult.No;
+                var ownerVisible = IsVisible;
+                if (ownerVisible)
+                {
+                    result = System.Windows.MessageBox.Show(this, message, "Restore window",
+                        MessageBoxButton.YesNo, MessageBoxImage.Question);
+                }
+                if (!ownerVisible)
+                {
+                    result = System.Windows.MessageBox.Show(message, "Restore window",
+                        MessageBoxButton.YesNo, MessageBoxImage.Question);
+                }
+                if (result != MessageBoxResult.Yes) return;
+            }
+            WindowDisplayMover.Restore(entry, _settings.OriginalWindowPlacements);
+            StatusText.Text = "Window restored.";
+        }
+        catch (Exception ex)
+        {
+            ReportDisplayActionError("Could not restore window: " + ex.Message);
+        }
+        finally { SaveSettings(); UpdateTaskbarVisibility(reapply: true); }
+    }
+
+    private void ChooseVirtualDriver_Click(object sender, RoutedEventArgs e)
+    {
+        if (_virtualDriverBusy) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select Virtual Display Driver installer",
+            Filter = "Driver installers (*.zip;*.exe)|*.zip;*.exe|Driver ZIP (*.zip)|*.zip|Installer EXE (*.exe)|*.exe",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        _virtualDriverPackage = dialog.FileName;
+        VirtualDriverActionText.Text = "";
+        RefreshVirtualDriverStatus();
+    }
+
+    private void ResetVirtualDriver_Click(object sender, RoutedEventArgs e)
+    {
+        if (_virtualDriverBusy) return;
+        _virtualDriverPackage = null;
+        VirtualDriverActionText.Text = "";
+        RefreshVirtualDriverStatus();
+    }
+
+    private void VirtualDriverWebsite_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://github.com/VirtualDrivers/Virtual-Display-Driver/releases") { UseShellExecute = true }); }
+        catch (Exception ex) { VirtualDriverActionText.Text = ex.Message; }
+    }
+
+    private void RefreshVirtualDriver_Click(object sender, RoutedEventArgs e) => RefreshVirtualDriverStatus();
+
+    private void RefreshVirtualDriverStatus()
+    {
+        ChooseVirtualDriverButton.IsEnabled = !_virtualDriverBusy;
+        ResetVirtualDriverButton.IsEnabled = !_virtualDriverBusy && _virtualDriverPackage is not null;
+        VirtualDriverSourceText.Text = "Installer: bundled " + VirtualDisplayDriver.PackageVersion;
+        if (_virtualDriverPackage is not null)
+            VirtualDriverSourceText.Text = "Installer: " + _virtualDriverPackage;
+        InstallVirtualDriverButton.IsEnabled = false;
+        UninstallVirtualDriverButton.IsEnabled = false;
+        EnableVirtualDriverButton.IsEnabled = false;
+        DisableVirtualDriverButton.IsEnabled = false;
+        try
+        {
+            var devices = VirtualDisplayDriver.GetDevices();
+            VirtualDriverStatusText.Text = "Status: not installed";
+            VirtualDriverVersionText.Text = "Driver Ver: " + VirtualDisplayDriver.PackageVersion + " (bundled, not installed)";
+            if (_virtualDriverPackage is not null)
+                VirtualDriverVersionText.Text = "Driver Ver: not installed";
+            VirtualDisplayCountText.Text = "Active virtual displays: " + WindowDisplayMover.ActiveVirtualDisplayCount;
+            if (devices.Count == 1)
+            {
+                var device = devices[0];
+                VirtualDriverStatusText.Text = "Status: installed";
+                if (device.ProblemCode == VirtualDisplayDriver.DisabledProblemCode) VirtualDriverStatusText.Text = "Status: disabled";
+                if (device.ProblemCode != 0 && device.ProblemCode != VirtualDisplayDriver.DisabledProblemCode)
+                    VirtualDriverStatusText.Text = "Status: device problem " + device.ProblemCode;
+                var release = VirtualDisplayDriver.GetReleaseVersion(device.DriverVersion);
+                VirtualDriverVersionText.Text = "Driver Ver: " + (release ?? "unknown release") + " (Windows: " + (device.DriverVersion ?? "unknown") + ")";
+                UninstallVirtualDriverButton.IsEnabled = !_virtualDriverBusy && VirtualDisplayDriver.IsSupported;
+                EnableVirtualDriverButton.IsEnabled = UninstallVirtualDriverButton.IsEnabled &&
+                    device.ProblemCode == VirtualDisplayDriver.DisabledProblemCode;
+                DisableVirtualDriverButton.IsEnabled = UninstallVirtualDriverButton.IsEnabled &&
+                    device.ProblemCode != VirtualDisplayDriver.DisabledProblemCode;
+            }
+            if (devices.Count == 0)
+                InstallVirtualDriverButton.IsEnabled = !_virtualDriverBusy && VirtualDisplayDriver.IsSupported;
+            if (devices.Count > 1) VirtualDriverStatusText.Text = "Multiple Virtual Display Driver devices found. Manage them in Device Manager.";
+            if (!VirtualDisplayDriver.IsSupported) VirtualDriverActionText.Text = "Automatic driver management supports x64 Windows 10 2004 or later.";
+        }
+        catch (Exception ex) { VirtualDriverStatusText.Text = "Could not read driver status: " + ex.Message; }
+    }
+
+    private async void InstallVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("install");
+    private async void UninstallVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("uninstall");
+    private async void EnableVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("enable");
+    private async void DisableVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("disable");
+
+    private async Task ManageVirtualDriverAsync(string action)
+    {
+        if (_virtualDriverBusy || _closing || !VirtualDisplayDriver.IsSupported) return;
+        if (_session.Selected is not null || _selectedAndroidSerial is not null)
+        {
+            VirtualDriverActionText.Text = "Stop sharing before changing the virtual display driver.";
+            return;
+        }
+        if (action == "install" && _virtualDriverPackage is not null && !File.Exists(_virtualDriverPackage))
+        {
+            VirtualDriverActionText.Text = "The selected installer no longer exists.";
+            return;
+        }
+        var installerExe = action == "install" && _virtualDriverPackage is not null &&
+            string.Equals(Path.GetExtension(_virtualDriverPackage), ".exe", StringComparison.OrdinalIgnoreCase);
+        var prompt = $"Continue with {action}? Windows requires administrator approval. Displays may briefly flicker or rearrange.";
+        if (installerExe) prompt = "Run the selected installer? Only continue if you trust its source. The installer may request administrator permission." + Environment.NewLine + _virtualDriverPackage;
+        var confirmation = System.Windows.MessageBox.Show(this,
+            prompt,
+            "Virtual Display Driver", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirmation != MessageBoxResult.Yes) return;
+
+        _virtualDriverBusy = true;
+        RefreshVirtualDriverStatus();
+        VirtualDriverActionText.Text = "Waiting for driver operation...";
+        try
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            start.ArgumentList.Add("--vdd-driver");
+            start.ArgumentList.Add(action);
+            if (action == "install" && _virtualDriverPackage is not null)
+                start.ArgumentList.Add(_virtualDriverPackage);
+            if (installerExe)
+                start = new ProcessStartInfo(_virtualDriverPackage!) { UseShellExecute = true };
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start driver operation.");
+            await process.WaitForExitAsync();
+            VirtualDriverActionText.Text = "Driver operation failed (" + process.ExitCode + ").";
+            if (process.ExitCode == 0) VirtualDriverActionText.Text = "Driver operation completed.";
+            if (process.ExitCode == VirtualDisplayDriver.RebootRequired) VirtualDriverActionText.Text = "Driver operation completed. Restart Windows when convenient.";
+            if (installerExe) VirtualDriverActionText.Text = "Installer closed (exit code " + process.ExitCode + "). Check driver status or click Refresh after setup finishes.";
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        { VirtualDriverActionText.Text = "Administrator approval canceled."; }
+        catch (Exception ex) { VirtualDriverActionText.Text = "Driver operation failed: " + ex.Message; }
+        finally
+        {
+            _virtualDriverBusy = false;
+            if (!_closing) RefreshVirtualDriverStatus();
+        }
+    }
+
+    private void OpenDisplaySettings_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:display") { UseShellExecute = true }); }
+        catch (Exception ex) { VirtualDriverActionText.Text = ex.Message; }
+    }
+
+    private void ReportDisplayActionError(string message)
+    {
+        StatusText.Text = message;
+        if (!IsVisible) _trayIcon.ShowBalloonTip(3000, "App Remote", message, Forms.ToolTipIcon.Warning);
+    }
+
     private void PortTextBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == Key.Enter) { e.Handled = true; ApplyPort_Click(sender, e); }
@@ -336,6 +633,7 @@ public partial class MainWindow : Window
         if (WindowList.SelectedItem is not WindowEntry entry) return;
         try
         {
+            _captureError = null;
             _session.Select(entry);
             var android = _server.SetAndroidSelection(null);
             _selectedAndroidSerial = null;
@@ -528,6 +826,11 @@ public partial class MainWindow : Window
             : _activeVideo is VideoPreference.H264 or VideoPreference.H265
                 ? $"Streaming window ({(_activeVideo == VideoPreference.H265 ? "H.265" : "H.264")} / WebRTC)"
                 : "Streaming window (JPEG / WebSocket)";
+        if (_captureError is { } captureError)
+        {
+            StatusText.Text = "Capture error: " + captureError;
+            return;
+        }
         StatusText.Text = _videoError is null ? status : status + " — " + _videoError;
     }
 
@@ -538,7 +841,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (_exitRequested) return;
+        if (_exitRequested || !_settings.MinimizeToTrayOnClose) return;
         e.Cancel = true;
         HideToTray();
     }
@@ -546,10 +849,6 @@ public partial class MainWindow : Window
     private void HideToTray()
     {
         Hide();
-        if (_trayTipShown) return;
-        _trayTipShown = true;
-        _trayIcon.ShowBalloonTip(3000, "App Remote is still running",
-            "Open or exit from the tray icon.", Forms.ToolTipIcon.Info);
     }
 
     private void RestoreFromTray()
@@ -595,6 +894,7 @@ public partial class MainWindow : Window
     private async void Window_Closed(object? sender, EventArgs e)
     {
         _closing = true;
+        UpdateTaskbarVisibility();
         _trayIcon.Visible = false;
         _trayIcon.ContextMenuStrip?.Dispose();
         _trayIcon.Dispose();

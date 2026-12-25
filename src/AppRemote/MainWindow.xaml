@@ -204,6 +204,42 @@
                         </ScrollViewer>
                     </Grid>
                 </TabItem>
+                <TabItem Header="Virtual display">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="14,16">
+                            <DockPanel Margin="0,0,0,12">
+                                <Button Content="Refresh" DockPanel.Dock="Right" Click="RefreshVirtualDriver_Click" />
+                                <TextBlock Text="Virtual Display Driver" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock Foreground="#A9B8C7" TextWrapping="Wrap">
+                                <Run Text="Driver Name: " />
+                                <Hyperlink Foreground="#74BAFF" Click="VirtualDriverWebsite_Click"><Run Text="Virtual Display Driver" /></Hyperlink>
+                            </TextBlock>
+                            <TextBlock x:Name="VirtualDriverStatusText" Foreground="#A9B8C7" Margin="0,6,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="VirtualDriverVersionText" Foreground="#A9B8C7" Margin="0,6,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="VirtualDisplayCountText" Foreground="#A9B8C7" Margin="0,6,0,0" />
+                            <TextBlock x:Name="VirtualDriverSourceText" Foreground="#A9B8C7" Margin="0,14,0,0" TextWrapping="Wrap" />
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button x:Name="ChooseVirtualDriverButton" Content="Choose installer..." Style="{StaticResource DisplayActionButtonStyle}" Click="ChooseVirtualDriver_Click" Margin="0,0,8,6" />
+                                <Button x:Name="ResetVirtualDriverButton" Content="Use bundled driver" Style="{StaticResource DisplayActionButtonStyle}" Click="ResetVirtualDriver_Click" Margin="0,0,8,6" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button x:Name="InstallVirtualDriverButton" Content="Install driver" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="InstallVirtualDriver_Click" Margin="0,0,8,6" />
+                                <Button x:Name="UninstallVirtualDriverButton" Content="Uninstall driver" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="UninstallVirtualDriver_Click" Margin="0,0,8,6" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,4,0,0">
+                                <Button x:Name="EnableVirtualDriverButton" Content="Enable virtual display" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="EnableVirtualDriver_Click" Margin="0,0,8,6" />
+                                <Button x:Name="DisableVirtualDriverButton" Content="Disable virtual display" Style="{StaticResource DisplayActionButtonStyle}"
+                                        IsEnabled="False" Click="DisableVirtualDriver_Click" Margin="0,0,8,6" />
+                            </WrapPanel>
+                            <Button Content="Open Windows display settings" HorizontalAlignment="Left" Click="OpenDisplaySettings_Click" Margin="0,10,0,0" />
+                            <TextBlock x:Name="VirtualDriverActionText" Foreground="#89D7A3" TextWrapping="Wrap" Margin="0,14,0,0" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
             </TabControl>
             <StackPanel Grid.Row="1" Margin="0,12,0,0">
                 <StackPanel Orientation="Horizontal">
@@ -216,6 +252,9 @@
                 <CheckBox x:Name="RestoreLastWindowCheck" Margin="0,10,0,0"
                           Checked="RestoreLastWindow_Changed" Unchecked="RestoreLastWindow_Changed"
                           Foreground="#F2F5F8" Content="Restore last source on startup" />
+                <CheckBox x:Name="MinimizeToTrayOnCloseCheck" Margin="0,6,0,0"
+                          Checked="MinimizeToTrayOnClose_Changed" Unchecked="MinimizeToTrayOnClose_Changed"
+                          Foreground="#F2F5F8" Content="Minimize to tray on close" />
                 <TextBlock x:Name="SelectedText" Text="No source selected" Foreground="#A9B8C7" Margin="0,10,0,0" TextWrapping="Wrap" />
                 <TextBlock x:Name="ClientStatusText" Text="No browser connected" Foreground="#A9B8C7" Margin="0,4,0,0" TextWrapping="Wrap" />
             </StackPanel>

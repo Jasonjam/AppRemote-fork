@@ -13,6 +13,7 @@ internal enum SourceKind { Windows, Android }
 internal sealed class AppSettings
 {
     public bool RestoreLastWindow { get; set; }
+    public bool MinimizeToTrayOnClose { get; set; } = true;
     public SourceKind LastSource { get; set; }
     public string? LastAndroidSerial { get; set; }
     public string? AdbPath { get; set; }

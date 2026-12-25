@@ -14,6 +14,8 @@ internal static class WindowDisplayMover
 {
     private const uint NoZOrderNoActivate = 0x0014;
 
+    public static int ActiveVirtualDisplayCount => GetVirtualScreens().Count;
+
     public static string GetKey(WindowEntry entry)
     {
         using var process = Process.GetProcessById(checked((int)entry.ProcessId));

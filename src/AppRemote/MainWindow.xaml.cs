@@ -22,6 +22,8 @@ public partial class MainWindow : Window
     private readonly AppSettings _settings = AppSettings.Load();
     private string? _selectedAndroidSerial;
     private bool _startingAndroid;
+    private bool _virtualDriverBusy;
+    private string? _virtualDriverPackage;
     private RemoteServer _server;
     private bool _initializingSettings = true;
     private bool _refreshingConnectionOptions;
@@ -31,7 +33,6 @@ public partial class MainWindow : Window
     private string? _displayUrl;
     private bool _closing;
     private bool _exitRequested;
-    private bool _trayTipShown;
     private readonly Forms.NotifyIcon _trayIcon;
     private readonly Forms.ToolStripMenuItem _trayStopItem;
     private readonly Forms.ToolStripMenuItem _trayHideTaskbarItem;
@@ -45,6 +46,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         System.Windows.Application.Current.SessionEnding += (_, _) => _exitRequested = true;
         RestoreLastWindowCheck.IsChecked = _settings.RestoreLastWindow;
+        MinimizeToTrayOnCloseCheck.IsChecked = _settings.MinimizeToTrayOnClose;
         VideoModePicker.SelectedIndex = (int)_settings.VideoMode;
         AndroidVideoModePicker.SelectedIndex = (int)_settings.AndroidVideoMode;
         AndroidBitrateText.Text = $"Target bitrate: {AndroidSource.VideoBitRate / 1_000_000d:0.#} Mbps";
@@ -168,6 +170,7 @@ public partial class MainWindow : Window
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         RefreshWindows();
+        RefreshVirtualDriverStatus();
         await RefreshDevicesAsync();
         try
         {
@@ -301,6 +304,13 @@ public partial class MainWindow : Window
         _trayStopItem.Enabled = false;
         UpdateStatus();
     }
+    private void MinimizeToTrayOnClose_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.MinimizeToTrayOnClose = MinimizeToTrayOnCloseCheck.IsChecked == true;
+        SaveSettings();
+    }
+
     private void RestoreLastWindow_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializingSettings) return;
@@ -424,6 +434,146 @@ public partial class MainWindow : Window
             ReportDisplayActionError("Could not restore window: " + ex.Message);
         }
         finally { SaveSettings(); UpdateTaskbarVisibility(reapply: true); }
+    }
+
+    private void ChooseVirtualDriver_Click(object sender, RoutedEventArgs e)
+    {
+        if (_virtualDriverBusy) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select Virtual Display Driver installer",
+            Filter = "Driver installers (*.zip;*.exe)|*.zip;*.exe|Driver ZIP (*.zip)|*.zip|Installer EXE (*.exe)|*.exe",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        _virtualDriverPackage = dialog.FileName;
+        VirtualDriverActionText.Text = "";
+        RefreshVirtualDriverStatus();
+    }
+
+    private void ResetVirtualDriver_Click(object sender, RoutedEventArgs e)
+    {
+        if (_virtualDriverBusy) return;
+        _virtualDriverPackage = null;
+        VirtualDriverActionText.Text = "";
+        RefreshVirtualDriverStatus();
+    }
+
+    private void VirtualDriverWebsite_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://github.com/VirtualDrivers/Virtual-Display-Driver/releases") { UseShellExecute = true }); }
+        catch (Exception ex) { VirtualDriverActionText.Text = ex.Message; }
+    }
+
+    private void RefreshVirtualDriver_Click(object sender, RoutedEventArgs e) => RefreshVirtualDriverStatus();
+
+    private void RefreshVirtualDriverStatus()
+    {
+        ChooseVirtualDriverButton.IsEnabled = !_virtualDriverBusy;
+        ResetVirtualDriverButton.IsEnabled = !_virtualDriverBusy && _virtualDriverPackage is not null;
+        VirtualDriverSourceText.Text = "Installer: bundled " + VirtualDisplayDriver.PackageVersion;
+        if (_virtualDriverPackage is not null)
+            VirtualDriverSourceText.Text = "Installer: " + _virtualDriverPackage;
+        InstallVirtualDriverButton.IsEnabled = false;
+        UninstallVirtualDriverButton.IsEnabled = false;
+        EnableVirtualDriverButton.IsEnabled = false;
+        DisableVirtualDriverButton.IsEnabled = false;
+        try
+        {
+            var devices = VirtualDisplayDriver.GetDevices();
+            VirtualDriverStatusText.Text = "Status: not installed";
+            VirtualDriverVersionText.Text = "Driver Ver: " + VirtualDisplayDriver.PackageVersion + " (bundled, not installed)";
+            if (_virtualDriverPackage is not null)
+                VirtualDriverVersionText.Text = "Driver Ver: not installed";
+            VirtualDisplayCountText.Text = "Active virtual displays: " + WindowDisplayMover.ActiveVirtualDisplayCount;
+            if (devices.Count == 1)
+            {
+                var device = devices[0];
+                VirtualDriverStatusText.Text = "Status: installed";
+                if (device.ProblemCode == VirtualDisplayDriver.DisabledProblemCode) VirtualDriverStatusText.Text = "Status: disabled";
+                if (device.ProblemCode != 0 && device.ProblemCode != VirtualDisplayDriver.DisabledProblemCode)
+                    VirtualDriverStatusText.Text = "Status: device problem " + device.ProblemCode;
+                var release = VirtualDisplayDriver.GetReleaseVersion(device.DriverVersion);
+                VirtualDriverVersionText.Text = "Driver Ver: " + (release ?? "unknown release") + " (Windows: " + (device.DriverVersion ?? "unknown") + ")";
+                UninstallVirtualDriverButton.IsEnabled = !_virtualDriverBusy && VirtualDisplayDriver.IsSupported;
+                EnableVirtualDriverButton.IsEnabled = UninstallVirtualDriverButton.IsEnabled &&
+                    device.ProblemCode == VirtualDisplayDriver.DisabledProblemCode;
+                DisableVirtualDriverButton.IsEnabled = UninstallVirtualDriverButton.IsEnabled &&
+                    device.ProblemCode != VirtualDisplayDriver.DisabledProblemCode;
+            }
+            if (devices.Count == 0)
+                InstallVirtualDriverButton.IsEnabled = !_virtualDriverBusy && VirtualDisplayDriver.IsSupported;
+            if (devices.Count > 1) VirtualDriverStatusText.Text = "Multiple Virtual Display Driver devices found. Manage them in Device Manager.";
+            if (!VirtualDisplayDriver.IsSupported) VirtualDriverActionText.Text = "Automatic driver management supports x64 Windows 10 2004 or later.";
+        }
+        catch (Exception ex) { VirtualDriverStatusText.Text = "Could not read driver status: " + ex.Message; }
+    }
+
+    private async void InstallVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("install");
+    private async void UninstallVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("uninstall");
+    private async void EnableVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("enable");
+    private async void DisableVirtualDriver_Click(object sender, RoutedEventArgs e) => await ManageVirtualDriverAsync("disable");
+
+    private async Task ManageVirtualDriverAsync(string action)
+    {
+        if (_virtualDriverBusy || _closing || !VirtualDisplayDriver.IsSupported) return;
+        if (_session.Selected is not null || _selectedAndroidSerial is not null)
+        {
+            VirtualDriverActionText.Text = "Stop sharing before changing the virtual display driver.";
+            return;
+        }
+        if (action == "install" && _virtualDriverPackage is not null && !File.Exists(_virtualDriverPackage))
+        {
+            VirtualDriverActionText.Text = "The selected installer no longer exists.";
+            return;
+        }
+        var installerExe = action == "install" && _virtualDriverPackage is not null &&
+            string.Equals(Path.GetExtension(_virtualDriverPackage), ".exe", StringComparison.OrdinalIgnoreCase);
+        var prompt = $"Continue with {action}? Windows requires administrator approval. Displays may briefly flicker or rearrange.";
+        if (installerExe) prompt = "Run the selected installer? Only continue if you trust its source. The installer may request administrator permission." + Environment.NewLine + _virtualDriverPackage;
+        var confirmation = System.Windows.MessageBox.Show(this,
+            prompt,
+            "Virtual Display Driver", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirmation != MessageBoxResult.Yes) return;
+
+        _virtualDriverBusy = true;
+        RefreshVirtualDriverStatus();
+        VirtualDriverActionText.Text = "Waiting for driver operation...";
+        try
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            start.ArgumentList.Add("--vdd-driver");
+            start.ArgumentList.Add(action);
+            if (action == "install" && _virtualDriverPackage is not null)
+                start.ArgumentList.Add(_virtualDriverPackage);
+            if (installerExe)
+                start = new ProcessStartInfo(_virtualDriverPackage!) { UseShellExecute = true };
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start driver operation.");
+            await process.WaitForExitAsync();
+            VirtualDriverActionText.Text = "Driver operation failed (" + process.ExitCode + ").";
+            if (process.ExitCode == 0) VirtualDriverActionText.Text = "Driver operation completed.";
+            if (process.ExitCode == VirtualDisplayDriver.RebootRequired) VirtualDriverActionText.Text = "Driver operation completed. Restart Windows when convenient.";
+            if (installerExe) VirtualDriverActionText.Text = "Installer closed (exit code " + process.ExitCode + "). Check driver status or click Refresh after setup finishes.";
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        { VirtualDriverActionText.Text = "Administrator approval canceled."; }
+        catch (Exception ex) { VirtualDriverActionText.Text = "Driver operation failed: " + ex.Message; }
+        finally
+        {
+            _virtualDriverBusy = false;
+            if (!_closing) RefreshVirtualDriverStatus();
+        }
+    }
+
+    private void OpenDisplaySettings_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:display") { UseShellExecute = true }); }
+        catch (Exception ex) { VirtualDriverActionText.Text = ex.Message; }
     }
 
     private void ReportDisplayActionError(string message)
@@ -691,7 +841,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (_exitRequested) return;
+        if (_exitRequested || !_settings.MinimizeToTrayOnClose) return;
         e.Cancel = true;
         HideToTray();
     }
@@ -699,10 +849,6 @@ public partial class MainWindow : Window
     private void HideToTray()
     {
         Hide();
-        if (_trayTipShown) return;
-        _trayTipShown = true;
-        _trayIcon.ShowBalloonTip(3000, "App Remote is still running",
-            "Open or exit from the tray icon.", Forms.ToolTipIcon.Info);
     }
 
     private void RestoreFromTray()
